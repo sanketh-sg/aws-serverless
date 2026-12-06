@@ -12,7 +12,9 @@
     "test:orders:integration": "node --test test/orders.integration.test.mts",
     "build:profile": "esbuild src/userprofile/*.ts --bundle --platform=node --target=node22 --format=esm --external:@aws-sdk/* --outdir=dist/userprofile --out-extension:.js=.mjs",
     "test:profile": "node --test test/userprofile.unit.test.mts",
-    "test:profile:integration": "node --test test/userprofile.integration.test.mts"
+    "test:profile:integration": "node --test test/userprofile.integration.test.mts",
+    "test:status": "node --test test/orderstatus.unit.test.mts",
+    "test:status:integration": "node --test test/orderstatus.integration.test.mts"
   },
   "dependencies": {
     "aws-jwt-verify": "^5.0.0"
