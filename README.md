@@ -11,7 +11,7 @@ TypeScript), DynamoDB, Cognito, EventBridge and SQS. Each part uses a different 
 | Addresses | Asynchronous, API Gateway → EventBridge | Writes become events; a Lambda per event type stores them |
 | Favorites | Asynchronous, API Gateway → SQS | Writes become queue messages, processed in batches with partial-failure retries |
 
-![Architecture](architecture.svg)
+![Architecture](architecture.png)
 
 ## APIs
 
