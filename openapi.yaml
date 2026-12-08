@@ -1,0 +1,425 @@
+openapi: 3.1.0
+info:
+  title: Serverless Food Delivery API
+  version: 1.0.0
+  description: |
+    Three API Gateway REST APIs, each with its own invoke URL (stage `Prod`).
+    Every route needs a Cognito **ID token** (from the Module 2 user pool) in the `Authorization` header.
+    The users API accepts it with or without a `Bearer ` prefix. The orders and profile APIs accept only the raw token.
+
+    Event-driven parts with no HTTP route (EventBridge `order.updated`, the favorites SQS consumer) are
+    described where they show up in an HTTP answer.
+
+tags:
+  - name: Users
+    description: "`ws-users-api`: Lambda authorizer, admins (group `apiAdmins`) or the user themselves"
+  - name: Orders
+    description: "`ws-orders-api`: Cognito authorizer, every order belongs to the caller"
+  - name: Addresses
+    description: "`ws-profile-api`: writes go to EventBridge and are stored asynchronously"
+  - name: Favorites
+    description: "`ws-profile-api`: writes go to SQS and are stored asynchronously"
+
+x-servers:
+  users: &usersServer
+    - url: https://{apiId}.execute-api.{region}.amazonaws.com/Prod
+      description: ws-users-api
+      variables:
+        apiId: { default: your-users-api-id }
+        region: { default: us-east-1 }
+  orders: &ordersServer
+    - url: https://{apiId}.execute-api.{region}.amazonaws.com/Prod
+      description: ws-orders-api
+      variables:
+        apiId: { default: your-orders-api-id }
+        region: { default: us-east-1 }
+  profile: &profileServer
+    - url: https://{apiId}.execute-api.{region}.amazonaws.com/Prod
+      description: ws-profile-api
+      variables:
+        apiId: { default: your-profile-api-id }
+        region: { default: us-east-1 }
+
+servers: *ordersServer
+
+security:
+  - cognitoIdToken: []
+
+paths:
+  # ---------- Users (Module 1-2) ----------
+  /users:
+    servers: *usersServer
+    get:
+      tags: [Users]
+      summary: List all users (admins only)
+      operationId: listUsers
+      responses:
+        "200":
+          description: Every user
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/User" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Users]
+      summary: Create a user with a generated id (admins only)
+      operationId: createUser
+      requestBody: { $ref: "#/components/requestBodies/UserInput" }
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /users/{userid}:
+    servers: *usersServer
+    parameters:
+      - name: userid
+        in: path
+        required: true
+        description: Cognito `sub` of the user. Non-admins may only use their own.
+        schema: { type: string }
+    get:
+      tags: [Users]
+      summary: Get a user
+      operationId: getUser
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Users]
+      summary: Create or replace a user
+      operationId: putUser
+      description: Replaces the whole item. `userid` and `timestamp` are set by the server.
+      requestBody: { $ref: "#/components/requestBodies/UserInput" }
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [Users]
+      summary: Delete a user
+      operationId: deleteUser
+      description: Answers 200 even if the user did not exist.
+      responses:
+        "200": { description: Deleted, content: { application/json: { schema: { type: object } } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  # ---------- Orders (Module 3, polled in Module 5) ----------
+  /orders:
+    servers: *ordersServer
+    get:
+      tags: [Orders]
+      summary: List the caller's orders
+      operationId: listOrders
+      responses:
+        "200":
+          description: The caller's orders (first 1 MB page)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orders: { type: array, items: { $ref: "#/components/schemas/Order" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Orders]
+      summary: Place an order (idempotent)
+      operationId: createOrder
+      description: |
+        Idempotent on `orderId`: retrying the same request returns the saved order instead of placing it twice.
+        The new order has status `PLACED`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/OrderInput" }
+            example:
+              orderId: 3f2c9a1e-0b7d-4c55-9a43-1d2e5f6a7b8c
+              restaurantId: 1
+              orderItems:
+                - { id: 1, name: Spaghetti, price: 9.99, quantity: 1 }
+              totalAmount: 9.99
+      responses:
+        "200": { $ref: "#/components/responses/Order" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: The order already exists, or an identical request is still being processed
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /orders/{orderId}:
+    servers: *ordersServer
+    parameters:
+      - { name: orderId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Orders]
+      summary: Get an order
+      operationId: getOrder
+      description: |
+        The customer app polls this route (every ~2 s) to see status changes. Restaurants change the status
+        by putting an `order.updated` event on `ws-orders-bus`.
+      responses:
+        "200": { $ref: "#/components/responses/Order" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Orders]
+      summary: Change an order's items and total
+      operationId: editOrder
+      description: Only while the order is `PLACED`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderItems, totalAmount]
+              properties:
+                orderItems: { type: array, items: { $ref: "#/components/schemas/OrderItem" } }
+                totalAmount: { type: number }
+      responses:
+        "200": { $ref: "#/components/responses/Order" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [Orders]
+      summary: Cancel an order
+      operationId: cancelOrder
+      description: Only while the order is `PLACED` and less than 10 minutes old. Sets the status to `CANCELED`.
+      responses:
+        "200": { $ref: "#/components/responses/Order" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ---------- Addresses (Module 4, API Gateway -> EventBridge) ----------
+  /address:
+    servers: *profileServer
+    get:
+      tags: [Addresses]
+      summary: List the caller's addresses
+      operationId: listAddresses
+      responses:
+        "200":
+          description: The caller's saved addresses
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  addresses: { type: array, items: { $ref: "#/components/schemas/Address" } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Addresses]
+      summary: Add an address (asynchronous)
+      operationId: addAddress
+      description: Puts an `address.added` event on `ws-address-bus`. The address appears in `GET /address` a moment later.
+      requestBody: { $ref: "#/components/requestBodies/AddressInput" }
+      responses:
+        "200": { $ref: "#/components/responses/EventAccepted" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /address/{addressId}:
+    servers: *profileServer
+    parameters:
+      - { name: addressId, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Addresses]
+      summary: Change an address (asynchronous)
+      operationId: editAddress
+      description: Puts an `address.updated` event on `ws-address-bus`. An unknown id is ignored, not created.
+      requestBody: { $ref: "#/components/requestBodies/AddressInput" }
+      responses:
+        "200": { $ref: "#/components/responses/EventAccepted" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    delete:
+      tags: [Addresses]
+      summary: Delete an address (asynchronous)
+      operationId: deleteAddress
+      description: Puts an `address.deleted` event on `ws-address-bus`.
+      responses:
+        "200": { $ref: "#/components/responses/EventAccepted" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # ---------- Favorites (Module 4, API Gateway -> SQS) ----------
+  /favorite:
+    servers: *profileServer
+    get:
+      tags: [Favorites]
+      summary: List the caller's favorite restaurants
+      operationId: listFavorites
+      responses:
+        "200":
+          description: The caller's favorites
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  favorites:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        restaurant_id: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Favorites]
+      summary: Add a favorite (asynchronous)
+      operationId: addFavorite
+      description: Sends an `AddFavorite` message to `ws-favorites-queue`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurantId]
+              properties:
+                restaurantId: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/Queued" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /favorite/{restaurantId}:
+    servers: *profileServer
+    delete:
+      tags: [Favorites]
+      summary: Remove a favorite (asynchronous)
+      operationId: deleteFavorite
+      description: Sends a `DeleteFavorite` message to `ws-favorites-queue`.
+      parameters:
+        - { name: restaurantId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { $ref: "#/components/responses/Queued" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+components:
+  securitySchemes:
+    cognitoIdToken:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Cognito ID token (JWT). The users API also accepts `Bearer <token>`.
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        message: { type: string }
+
+    User:
+      type: object
+      description: Any fields the client sent, plus the two the server sets.
+      additionalProperties: true
+      properties:
+        userid: { type: string }
+        timestamp: { type: string, format: date-time }
+
+    OrderItem:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        price: { type: number }
+        quantity: { type: integer }
+
+    OrderInput:
+      type: object
+      required: [orderId, restaurantId, orderItems, totalAmount]
+      properties:
+        orderId: { type: string, description: Chosen by the client; also the idempotency key }
+        restaurantId: { type: [string, integer] }
+        orderItems: { type: array, items: { $ref: "#/components/schemas/OrderItem" } }
+        totalAmount: { type: number }
+
+    Order:
+      allOf:
+        - $ref: "#/components/schemas/OrderInput"
+        - type: object
+          properties:
+            userId: { type: string }
+            status:
+              type: string
+              description: "`PLACED` or `CANCELED` from this API; restaurants may set any other value via `order.updated`."
+              examples: [PLACED, ACKNOWLEDGED, CANCELED]
+            orderTime: { type: string, format: date-time }
+
+    AddressInput:
+      type: object
+      required: [line1, line2, city, stateProvince, postal]
+      properties:
+        line1: { type: string }
+        line2: { type: string }
+        city: { type: string }
+        stateProvince: { type: string }
+        postal: { type: string }
+
+    Address:
+      allOf:
+        - $ref: "#/components/schemas/AddressInput"
+        - type: object
+          properties:
+            address_id: { type: string, format: uuid }
+
+  requestBodies:
+    UserInput:
+      required: true
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: true }
+          example: { name: Me }
+    AddressInput:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AddressInput" }
+          example: { line1: 1 Main St, line2: "", city: Seattle, stateProvince: WA, postal: "98101" }
+
+  responses:
+    User:
+      description: The user
+      content: { application/json: { schema: { $ref: "#/components/schemas/User" } } }
+    Order:
+      description: The order
+      content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } }
+    EventAccepted:
+      description: EventBridge `PutEvents` answer, passed through as is
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              FailedEntryCount: { type: integer }
+              Entries:
+                type: array
+                items: { type: object, properties: { EventId: { type: string } } }
+    Queued:
+      description: Message sent to the queue (SQS answer mapped to `{}`)
+      content: { application/json: { schema: { type: object } } }
+    BadRequest:
+      description: Invalid body, or the order is not in a state that allows this
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ValidationError:
+      description: Body does not match `UserAddressInputModel` (API Gateway request validator)
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: Missing or invalid token
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Forbidden:
+      description: Token is valid but not allowed on this path
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    NotFound:
+      description: Not found
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ServerError:
+      description: Unexpected error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

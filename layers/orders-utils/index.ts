@@ -8,7 +8,9 @@ export const TableName = process.env.TABLE_NAME;
 
 export const reply = (statusCode: number, body: unknown): APIGatewayProxyResult => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
+  // Proxy integration: API Gateway passes these headers through as is, so CORS has to be set here.
+  // Unset ALLOWED_ORIGIN = undefined = header left out.
+  headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": process.env.ALLOWED_ORIGIN! },
   body: JSON.stringify(body),
 });
 

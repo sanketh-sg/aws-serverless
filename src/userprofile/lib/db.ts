@@ -17,7 +17,11 @@ export const listForUser = async (event: APIGatewayProxyEvent, key: string): Pro
     }),
   );
   const items = Items.map(({ user_id, ...rest }) => rest); // the caller knows who they are
-  return { statusCode: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [key]: items }) };
+  return {
+    statusCode: 200,
+    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": process.env.ALLOWED_ORIGIN! }, // CORS, see orders-utils
+    body: JSON.stringify({ [key]: items }),
+  };
 };
 
 // Only the address fields, so nothing else a client sends ends up in the table

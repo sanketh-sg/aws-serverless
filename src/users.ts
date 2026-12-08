@@ -14,7 +14,7 @@ const TableName = process.env.USERS_TABLE;
 
 const reply = (statusCode: number, body: unknown = {}): APIGatewayProxyResult => ({
   statusCode,
-  headers: { "Content-Type": "application/json" },
+  headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": process.env.ALLOWED_ORIGIN! }, // CORS, see orders-utils
   body: JSON.stringify(body),
 });
 
